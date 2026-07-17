@@ -179,6 +179,80 @@ def analyze_windows(
     return residue_rows, total_rows
 
 
+def bootstrap_windows(
+    pairs: Sequence[ResiduePair],
+    windows: Sequence[Window],
+    temperature: float,
+    total_ns: float,
+    replicates: int,
+    block_ns: float,
+    confidence: float,
+    seed: int,
+) -> list[dict[str, object]]:
+    """Estimate total-AlaIE uncertainty with a synchronized moving-block bootstrap.
+
+    One set of sampled time indices is shared by every residue and by WT/ALA
+    within a bootstrap replicate. This preserves cross-residue and WT/ALA
+    correlations inherited from the common trajectory.
+    """
+    if replicates < 1:
+        raise ValueError("bootstrap replicates must be at least 1")
+    if block_ns <= 0:
+        raise ValueError("block_ns must be positive")
+    if not 0 < confidence < 1:
+        raise ValueError("confidence must be between 0 and 1")
+
+    full_frame_count = int(pairs[0].wt.frames.size)
+    block_frames = round(block_ns / total_ns * full_frame_count)
+    if block_frames < 1:
+        raise ValueError("block_ns is shorter than one sampled frame")
+
+    rng = np.random.default_rng(seed)
+    alpha = (1.0 - confidence) / 2.0
+    results: list[dict[str, object]] = []
+
+    for window in windows:
+        n_frames = window.frame_count
+        if block_frames > n_frames:
+            raise ValueError(
+                f"block length ({block_frames} frames) exceeds window {window.label} "
+                f"({n_frames} frames)"
+            )
+        blocks_per_replicate = math.ceil(n_frames / block_frames)
+        maximum_start = n_frames - block_frames
+        totals = np.empty(replicates, dtype=np.float64)
+
+        for replicate in range(replicates):
+            starts = rng.integers(0, maximum_start + 1, size=blocks_per_replicate)
+            local_indices = np.concatenate(
+                [np.arange(start, start + block_frames, dtype=np.int64) for start in starts]
+            )[:n_frames]
+            indices = local_indices + window.start_index
+            total = 0.0
+            for pair in pairs:
+                ie_wt = interaction_entropy(pair.wt.eint[indices], temperature)
+                ie_ala = interaction_entropy(pair.ala.eint[indices], temperature)
+                total += ie_ala - ie_wt
+            totals[replicate] = total
+
+        lower, upper = np.quantile(totals, [alpha, 1.0 - alpha])
+        results.append(
+            {
+                "bootstrap_mean_kcal_mol": float(np.mean(totals)),
+                "bootstrap_sd_kcal_mol": float(np.std(totals, ddof=1)) if replicates > 1 else 0.0,
+                "ci_lower_kcal_mol": float(lower),
+                "ci_upper_kcal_mol": float(upper),
+                "confidence": confidence,
+                "bootstrap_replicates": replicates,
+                "block_ns": block_ns,
+                "block_frames": block_frames,
+                "blocks_per_window": n_frames / block_frames,
+                "seed": seed,
+            }
+        )
+    return results
+
+
 def write_csv(path: Path, rows: Sequence[dict[str, object]]) -> None:
     if not rows:
         raise ValueError(f"cannot write empty table: {path}")
@@ -195,6 +269,7 @@ def write_metadata(
     windows: Sequence[Window],
     total_ns: float,
     temperature: float,
+    uncertainty: dict[str, object] | None = None,
 ) -> None:
     payload = {
         "input_dir": str(input_dir.resolve()),
@@ -208,6 +283,7 @@ def write_metadata(
             for w in windows
         ],
         "formula": "kT * (logmeanexp((E_ALA-mean(E_ALA))/kT) - logmeanexp((E_WT-mean(E_WT))/kT))",
+        "uncertainty": uncertainty,
     }
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
@@ -218,7 +294,12 @@ def plot_totals(path: Path, total_rows: Sequence[dict[str, object]], title: str)
     x = [float(row["end_ns"]) for row in total_rows]
     y = [float(row["total_AlaIE_kcal_mol"]) for row in total_rows]
     fig, ax = plt.subplots(figsize=(6.4, 4.2))
-    ax.plot(x, y, marker="o", linewidth=1.8, markersize=5)
+    ax.plot(x, y, marker="o", linewidth=1.8, markersize=5, label="Point estimate")
+    if all("ci_lower_kcal_mol" in row for row in total_rows):
+        lower = [float(row["ci_lower_kcal_mol"]) for row in total_rows]
+        upper = [float(row["ci_upper_kcal_mol"]) for row in total_rows]
+        confidence = float(total_rows[0]["confidence"]) * 100
+        ax.fill_between(x, lower, upper, alpha=0.22, label=f"{confidence:g}% block-bootstrap CI")
     ax.axhline(y[-1], color="0.55", linestyle="--", linewidth=1, label=f"Final = {y[-1]:.3f}")
     ax.set_xlabel("Cumulative sampling length (ns)")
     ax.set_ylabel("Total AlaIE (kcal/mol)")
@@ -243,4 +324,3 @@ def read_reference(path: Path) -> dict[str, float]:
             except ValueError as exc:
                 raise ValueError(f"{path}:{line_number}: invalid AlaIE reference row") from exc
     return values
-

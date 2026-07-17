@@ -3,7 +3,13 @@ from pathlib import Path
 
 import numpy as np
 
-from alaie_convergence.core import build_windows, interaction_entropy, load_residue_pairs
+from alaie_convergence.core import (
+    analyze_windows,
+    bootstrap_windows,
+    build_windows,
+    interaction_entropy,
+    load_residue_pairs,
+)
 
 
 def _write(path: Path, values: list[float]) -> None:
@@ -36,3 +42,15 @@ def test_loads_paired_files(tmp_path: Path) -> None:
     assert len(pairs) == 1
     assert pairs[0].residue == "24_ASP"
     assert pairs[0].wt.frames.tolist() == [1, 2, 3]
+
+
+def test_block_bootstrap_is_reproducible(tmp_path: Path) -> None:
+    _write(tmp_path / "24_ASP_WT_Eint_deltaE.csv", [1, 2, 3, 4, 5, 6, 7, 8])
+    _write(tmp_path / "24_ASP_ALA_Eint_deltaE.csv", [1, 2.5, 2, 5, 4, 8, 6, 10])
+    pairs = load_residue_pairs(tmp_path)
+    windows = build_windows(8, 8, [(0, 4), (0, 8)])
+    first = bootstrap_windows(pairs, windows, 300, 8, 100, 2, 0.95, 2026)
+    second = bootstrap_windows(pairs, windows, 300, 8, 100, 2, 0.95, 2026)
+    assert first == second
+    assert len(first) == 2
+    assert first[-1]["ci_lower_kcal_mol"] <= first[-1]["ci_upper_kcal_mol"]

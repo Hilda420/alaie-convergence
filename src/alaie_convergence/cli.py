@@ -5,6 +5,7 @@ from pathlib import Path
 
 from .core import (
     analyze_windows,
+    bootstrap_windows,
     build_windows,
     load_residue_pairs,
     plot_totals,
@@ -45,6 +46,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Arbitrary windows, for example 0:20 20:40 40:60",
     )
     parser.add_argument("--temperature", type=float, default=300.0, help="Temperature in K (default: 300)")
+    parser.add_argument("--bootstrap", type=int, default=0, metavar="N", help="Moving-block bootstrap replicates (default: 0, disabled)")
+    parser.add_argument("--block-ns", type=float, default=5.0, help="Bootstrap block length in ns (default: 5)")
+    parser.add_argument("--confidence", type=float, default=0.95, help="Bootstrap confidence level (default: 0.95)")
+    parser.add_argument("--seed", type=int, default=2026, help="Bootstrap random seed (default: 2026)")
     parser.add_argument("--output-dir", type=Path, default=Path("convergence_results"))
     parser.add_argument("--title", default="AlaIE sampling-length convergence")
     parser.add_argument("--reference", type=Path, help="Optional existing AlaIE CSV used to validate the full window")
@@ -63,6 +68,28 @@ def main() -> None:
         ranges = [(0.0, end) for end in ends]
     windows = build_windows(args.total_ns, frame_count, ranges)
     residue_rows, total_rows = analyze_windows(pairs, windows, args.temperature)
+    uncertainty = None
+    if args.bootstrap:
+        interval_rows = bootstrap_windows(
+            pairs,
+            windows,
+            args.temperature,
+            args.total_ns,
+            args.bootstrap,
+            args.block_ns,
+            args.confidence,
+            args.seed,
+        )
+        for total_row, interval_row in zip(total_rows, interval_rows):
+            total_row.update(interval_row)
+        uncertainty = {
+            "method": "synchronized moving-block bootstrap",
+            "replicates": args.bootstrap,
+            "block_ns": args.block_ns,
+            "confidence": args.confidence,
+            "seed": args.seed,
+            "note": "The same sampled time indices are used for all residues and both WT/ALA states.",
+        }
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
     write_csv(args.output_dir / "residue_window_values.csv", residue_rows)
@@ -74,13 +101,17 @@ def main() -> None:
         windows,
         args.total_ns,
         args.temperature,
+        uncertainty,
     )
     if not args.no_plot:
         plot_totals(args.output_dir / "alaie_convergence.png", total_rows, args.title)
 
-    print("window\tframes\ttotal_AlaIE_kcal_mol")
+    print("window\tframes\ttotal_AlaIE_kcal_mol\tconfidence_interval")
     for row in total_rows:
-        print(f"{row['window']}\t{row['n_frames']}\t{float(row['total_AlaIE_kcal_mol']):.6f}")
+        interval = ""
+        if "ci_lower_kcal_mol" in row:
+            interval = f"[{float(row['ci_lower_kcal_mol']):.6f}, {float(row['ci_upper_kcal_mol']):.6f}]"
+        print(f"{row['window']}\t{row['n_frames']}\t{float(row['total_AlaIE_kcal_mol']):.6f}\t{interval}")
 
     if args.reference:
         reference = read_reference(args.reference)
@@ -95,4 +126,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

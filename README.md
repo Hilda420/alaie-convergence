@@ -93,6 +93,25 @@ alaie-convergence \
   --reference /path/to/system_AlaIE.csv
 ```
 
+Add synchronized moving-block bootstrap confidence intervals:
+
+```bash
+alaie-convergence \
+  --input-dir /path/to/Eint_deltaE_all \
+  --total-ns 100 \
+  --windows 20 40 60 80 100 \
+  --bootstrap 1000 \
+  --block-ns 5 \
+  --confidence 0.95 \
+  --seed 2026 \
+  --output-dir convergence_results
+```
+
+Within each bootstrap replicate, the same resampled time-block indices are
+used for every residue and for both WT and ALA. This preserves correlations
+from the shared trajectory. The interval is a within-trajectory sampling
+uncertainty estimate; it is not a substitute for independent MD replicas.
+
 Run without installing from a source checkout:
 
 ```bash
@@ -102,7 +121,8 @@ PYTHONPATH=src python -m alaie_convergence.cli --help
 ## Outputs
 
 - `residue_window_values.csv`: WT IE, ALA IE, and AlaIE for every residue/window.
-- `window_totals.csv`: summed AlaIE and changes between windows.
+- `window_totals.csv`: summed AlaIE, changes between windows, and optional
+  bootstrap means, standard deviations, and confidence limits.
 - `run_metadata.json`: input provenance, parameters, residues, and window map.
 - `alaie_convergence.png` and `.pdf`: convergence curve.
 
@@ -116,3 +136,6 @@ The curve tests stability with increasing sampling length within one analyzed
 trajectory segment; it does not establish reproducibility across independent
 MD replicas.
 
+For short windows, make sure the block length leaves enough blocks for a useful
+interval. With 5 ns blocks, a 20 ns window contains only four blocks, so its
+confidence interval should be interpreted cautiously.

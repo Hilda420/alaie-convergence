@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "alaie-convergence"
-version = "0.1.0"
+version = "0.2.0"
 description = "Recalculate cumulative-window AlaIE scores from per-frame WT/ALA interaction energies."
 readme = "README.md"
 requires-python = ">=3.9"
